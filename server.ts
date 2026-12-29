@@ -213,6 +213,69 @@ const recommendationsReadLimiter = createRateLimiter({
   max: 45,
   message: 'Too many recommendation history requests. Please wait a moment and try again.',
 });
+const marketReadLimiter = createRateLimiter({
+  scope: 'market_read',
+  windowMs: 60_000,
+  max: 30,
+  message: 'Too many market price requests. Please wait a moment and try again.',
+});
+
+const DATA_GOV_AGMARKNET_RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
+const DATA_GOV_AGMARKNET_URL = `https://api.data.gov.in/resource/${DATA_GOV_AGMARKNET_RESOURCE_ID}`;
+const MARKET_CACHE_TTL_MS = 15 * 60 * 1000;
+const MARKET_STALE_MAX_MS = 6 * 60 * 60 * 1000;
+
+interface NormalizedMarketRecord {
+  state: string;
+  district: string;
+  market: string;
+  commodity: string;
+  variety: string;
+  grade: string;
+  arrivalDate: string;
+  minPrice: number | null;
+  maxPrice: number | null;
+  modalPrice: number | null;
+  unit: 'INR/quintal';
+}
+
+interface CachedMarketData {
+  storedAt: number;
+  expiresAt: number;
+  fetchedAt: string;
+  datasetTitle: string;
+  total: number;
+  records: NormalizedMarketRecord[];
+}
+
+const marketCache = new Map<string, CachedMarketData>();
+const inFlightMarketFetches = new Map<string, Promise<CachedMarketData>>();
+
+const marketQuerySchema = z.object({
+  state: z.string().trim().max(80).optional(),
+  district: z.string().trim().max(80).optional(),
+  commodity: z.string().trim().max(80).optional(),
+  market: z.string().trim().max(80).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(5000).default(0),
+  refresh: z.enum(['0', '1', 'true', 'false']).optional(),
+});
+
+function parsePriceNumber(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw;
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/,/g, '').trim();
+    if (!cleaned) return null;
+    const parsed = Number.parseFloat(cleaned);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+function getDataGovApiKey(): string | null {
+  const key = (process.env.DATA_GOV_IN_API_KEY || '').trim();
+  return key.length >= 16 ? key : null;
+}
 const assistantChatLimiter = createRateLimiter({
   scope: 'assistant_chat',
   windowMs: 60_000,
@@ -663,6 +726,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
   const sb = getPublicSupabaseConfig();
+  const marketConfigured = Boolean(getDataGovApiKey());
 
   res.status(200).json({
     status: 'ok',
@@ -674,6 +738,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
       gemini: geminiConfigured ? 'configured' : 'missing',
       supabase: sb.configured ? 'configured' : 'missing',
       openMeteo: 'available',
+      marketPrices: marketConfigured ? 'configured' : 'missing',
     },
   });
 });
@@ -687,10 +752,224 @@ app.get('/api/status', (_req: Request, res: Response) => {
   res.json({
     geminiConfigured,
     openMeteoAvailable: true,
+    marketDataConfigured: Boolean(getDataGovApiKey()),
     supabaseConfigured: sb.configured,
     supabaseUrlSet: Boolean(sb.supabaseUrl),
     authMode: sb.configured ? 'supabase_ready' : 'setup_required',
   });
+});
+
+// Live Mandi Market Prices proxy (data.gov.in AGMARKNET — API key strictly server-side)
+app.get('/api/v1/market/prices', marketReadLimiter, async (req: Request, res: Response) => {
+  const apiKey = getDataGovApiKey();
+  if (!apiKey) {
+    res.status(503).json({
+      code: 'MARKET_API_KEY_MISSING',
+      error:
+        'DATA_GOV_IN_API_KEY is not configured on the server yet. Add it in Settings → Secrets to load live mandi prices.',
+      records: [],
+    });
+    return;
+  }
+
+  const parsed = marketQuerySchema.safeParse({
+    state: typeof req.query.state === 'string' ? req.query.state : undefined,
+    district: typeof req.query.district === 'string' ? req.query.district : undefined,
+    commodity: typeof req.query.commodity === 'string' ? req.query.commodity : undefined,
+    market: typeof req.query.market === 'string' ? req.query.market : undefined,
+    limit: req.query.limit ?? 50,
+    offset: req.query.offset ?? 0,
+    refresh: typeof req.query.refresh === 'string' ? req.query.refresh : undefined,
+  });
+
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid market filter parameters.' });
+    return;
+  }
+
+  const { state, district, commodity, market, limit, offset } = parsed.data;
+  const forceRefresh = parsed.data.refresh === '1' || parsed.data.refresh === 'true';
+
+  const normalizedFilters = {
+    state: state || null,
+    district: district || null,
+    commodity: commodity || null,
+    market: market || null,
+  };
+  const cacheKey = JSON.stringify({ ...normalizedFilters, limit, offset }).toLowerCase();
+  const now = Date.now();
+  const cachedEntry = marketCache.get(cacheKey);
+
+  if (!forceRefresh && cachedEntry && cachedEntry.expiresAt > now) {
+    res.json({
+      source: 'data.gov.in',
+      datasetTitle: cachedEntry.datasetTitle,
+      resourceId: DATA_GOV_AGMARKNET_RESOURCE_ID,
+      fetchedAt: cachedEntry.fetchedAt,
+      cached: true,
+      stale: false,
+      cacheAgeSeconds: Math.round((now - cachedEntry.storedAt) / 1000),
+      total: cachedEntry.total,
+      count: cachedEntry.records.length,
+      limit,
+      offset,
+      filters: normalizedFilters,
+      records: cachedEntry.records,
+    });
+    return;
+  }
+
+  const upstreamUrl = new URL(DATA_GOV_AGMARKNET_URL);
+  upstreamUrl.searchParams.set('api-key', apiKey);
+  upstreamUrl.searchParams.set('format', 'json');
+  upstreamUrl.searchParams.set('limit', String(limit));
+  upstreamUrl.searchParams.set('offset', String(offset));
+  if (state) upstreamUrl.searchParams.set('filters[state]', state);
+  if (district) upstreamUrl.searchParams.set('filters[district]', district);
+  if (commodity) upstreamUrl.searchParams.set('filters[commodity]', commodity);
+  if (market) upstreamUrl.searchParams.set('filters[market]', market);
+
+  try {
+    let fetchPromise = inFlightMarketFetches.get(cacheKey);
+    if (!fetchPromise) {
+      fetchPromise = (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12_000);
+        try {
+          const upstream = await fetch(upstreamUrl.toString(), {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' },
+          });
+
+          if (upstream.status === 401 || upstream.status === 403) {
+            const err = new Error('MARKET_AUTH_FAILED');
+            (err as Error & { status?: number }).status = 502;
+            throw err;
+          }
+          if (upstream.status === 429) {
+            const err = new Error('MARKET_RATE_LIMITED');
+            (err as Error & { status?: number }).status = 429;
+            throw err;
+          }
+          if (!upstream.ok) {
+            throw new Error(`data.gov.in returned HTTP ${upstream.status}`);
+          }
+
+          const body = (await upstream.json()) as {
+            title?: string;
+            total?: number;
+            records?: Array<Record<string, unknown>>;
+          };
+
+          const rawRecords = Array.isArray(body.records) ? body.records : [];
+          const normalizedRecords: NormalizedMarketRecord[] = rawRecords.map((r) => ({
+            state: String(r.state ?? '').trim(),
+            district: String(r.district ?? '').trim(),
+            market: String(r.market ?? '').trim(),
+            commodity: String(r.commodity ?? '').trim(),
+            variety: String(r.variety ?? '').trim(),
+            grade: String(r.grade ?? '').trim(),
+            arrivalDate: String(r.arrival_date ?? '').trim(),
+            minPrice: parsePriceNumber(r.min_price),
+            maxPrice: parsePriceNumber(r.max_price),
+            modalPrice: parsePriceNumber(r.modal_price),
+            unit: 'INR/quintal',
+          }));
+
+          const entry: CachedMarketData = {
+            storedAt: Date.now(),
+            expiresAt: Date.now() + MARKET_CACHE_TTL_MS,
+            fetchedAt: new Date().toISOString(),
+            datasetTitle:
+              typeof body.title === 'string' && body.title.trim()
+                ? body.title.trim()
+                : 'Current Daily Price of Various Commodities from Various Markets (Mandi)',
+            total:
+              typeof body.total === 'number' && Number.isFinite(body.total)
+                ? body.total
+                : normalizedRecords.length,
+            records: normalizedRecords,
+          };
+
+          if (marketCache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = marketCache.keys().next().value;
+            if (oldestKey) marketCache.delete(oldestKey);
+          }
+          marketCache.set(cacheKey, entry);
+          return entry;
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      })();
+      inFlightMarketFetches.set(cacheKey, fetchPromise);
+    }
+
+    const fresh = await fetchPromise;
+    res.json({
+      source: 'data.gov.in',
+      datasetTitle: fresh.datasetTitle,
+      resourceId: DATA_GOV_AGMARKNET_RESOURCE_ID,
+      fetchedAt: fresh.fetchedAt,
+      cached: false,
+      stale: false,
+      cacheAgeSeconds: 0,
+      total: fresh.total,
+      count: fresh.records.length,
+      limit,
+      offset,
+      filters: normalizedFilters,
+      records: fresh.records,
+    });
+  } catch (err) {
+    const statusErr = (err as Error & { status?: number })?.status;
+    const msg = (err as Error)?.message || '';
+
+    // Serve recent cached records honestly flagged as stale if upstream fails transiently
+    if (
+      cachedEntry &&
+      now - cachedEntry.storedAt <= MARKET_STALE_MAX_MS &&
+      msg !== 'MARKET_AUTH_FAILED'
+    ) {
+      res.json({
+        source: 'data.gov.in',
+        datasetTitle: cachedEntry.datasetTitle,
+        resourceId: DATA_GOV_AGMARKNET_RESOURCE_ID,
+        fetchedAt: cachedEntry.fetchedAt,
+        cached: true,
+        stale: true,
+        cacheAgeSeconds: Math.round((now - cachedEntry.storedAt) / 1000),
+        total: cachedEntry.total,
+        count: cachedEntry.records.length,
+        limit,
+        offset,
+        filters: normalizedFilters,
+        records: cachedEntry.records,
+      });
+      return;
+    }
+
+    if (msg === 'MARKET_AUTH_FAILED') {
+      res.status(502).json({
+        code: 'MARKET_AUTH_FAILED',
+        error: 'The configured DATA_GOV_IN_API_KEY was rejected by data.gov.in. Please verify your key.',
+      });
+      return;
+    }
+    if (statusErr === 429 || msg === 'MARKET_RATE_LIMITED') {
+      res.status(429).json({
+        code: 'MARKET_RATE_LIMITED',
+        error: 'data.gov.in rate limit reached temporarily. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    console.error('data.gov.in market prices fetch failed:', msg);
+    res.status(502).json({
+      error: 'Unable to reach data.gov.in market price service right now. Please retry shortly.',
+    });
+  } finally {
+    inFlightMarketFetches.delete(cacheKey);
+  }
 });
 
 // Public Supabase Auth configuration (anon key only; service-role key NEVER leaves the server)

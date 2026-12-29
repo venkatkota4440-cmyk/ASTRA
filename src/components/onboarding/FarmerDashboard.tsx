@@ -37,6 +37,7 @@ import { SettingsView } from '../dashboard/SettingsView';
 import { CropDiseaseScanner } from '../diagnosis/CropDiseaseScanner';
 import { WeatherView } from '../WeatherView';
 import { CropRecommendationsView } from '../recommendations/CropRecommendationsView';
+import { MarketPricesView } from '../market/MarketPricesView';
 
 interface FarmerDashboardProps {
   supabase: SupabaseClient;
@@ -929,6 +930,14 @@ export function FarmerDashboard({
             }}
             onUseGps={handleUseGps}
             onRefresh={() => fetchWeather(coords.lat, coords.lon)}
+          />
+        )}
+
+        {section === 'market' && (
+          <MarketPricesView
+            key="market"
+            profile={profile}
+            language={language}
           />
         )}
 

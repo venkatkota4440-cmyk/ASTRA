@@ -7,6 +7,7 @@ This project runs as a **full-stack TypeScript application**:
 - **Backend**: Express + TypeScript (`server.ts`, port `3000`) — replaces the template's mention of FastAPI so the app runs natively as a single deployable Node.js service
 - **AI**: Google Gemini free-tier model (`gemini-helium`) via `@google/genai` Interactions API (server-side only)
 - **Weather**: Open-Meteo public forecast API (free, no API key required)
+- **Live Market Prices**: India Open Government Data (`data.gov.in` AGMARKNET daily mandi prices, `https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070`, free API key, server-side proxy)
 - **Voice (Module 08)**: Built-in browser Web Speech API (`SpeechRecognition` / `SpeechSynthesis`, `te-IN` & `en-IN`, free)
 - **Database, Auth & Private Storage**: Supabase PostgreSQL + Supabase Auth + Supabase Storage (free tier)
 
@@ -21,6 +22,7 @@ Configure these values in your host's Secrets / Environment panel (see `.env.exa
 | Variable | Required | Scope | Purpose |
 |---|---|---|---|
 | `GEMINI_API_KEY` | Yes | Server only | Free-tier Gemini API key for diagnosis, recommendations, weather explanations, and assistant |
+| `DATA_GOV_IN_API_KEY` | Optional | Server only | Free `data.gov.in` API key for live AGMARKNET mandi prices (`/api/v1/market/prices` and `/market`) |
 | `SUPABASE_URL` | Yes | Server (public value) | Your Supabase project URL (`https://<project>.supabase.co`) |
 | `SUPABASE_ANON_KEY` | Yes | Server (public anon key) | Public Supabase anon key served via `/api/auth/config` |
 | `SUPABASE_SERVICE_ROLE_KEY` | Optional | Server only (never expose) | Reserved strictly for privileged admin scripts; standard routes use user-scoped JWT clients |
@@ -74,8 +76,9 @@ NODE_ENV=production npx tsx server.ts
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /api/health` | Public | Deployment health probe (`status`, `uptimeSeconds`, `checks.gemini`, `checks.supabase`, `checks.openMeteo`, `freeTierOnly`) |
+| `GET /api/health` | Public | Deployment health probe (`status`, `uptimeSeconds`, `checks.gemini`, `checks.supabase`, `checks.openMeteo`, `checks.marketPrices`, `freeTierOnly`) |
 | `GET /api/status` | Public | Integration configuration summary (booleans only, zero secrets) |
+| `GET /api/v1/market/prices` | Public (rate-limited) | Server-side proxy for live `data.gov.in` AGMARKNET mandi prices (`₹/quintal`) |
 | `GET /api/v1/db/schema-status` | Bearer JWT | Checks presence of all 9 Module 09 tables scoped to the signed-in farmer |
 
 ---

@@ -45,6 +45,9 @@ export function parseAppRoute(pathname: string): AppRouteMatch {
       return { kind: 'dashboard', section: 'scanner' };
     case '/weather':
       return { kind: 'dashboard', section: 'weather' };
+    case '/market':
+    case '/prices':
+      return { kind: 'dashboard', section: 'market' };
     case '/recommendations':
       return { kind: 'dashboard', section: 'recommendations' };
     case '/assistant':
@@ -81,6 +84,8 @@ export function pathForDashboardSection(section: DashboardSection): string {
       return '/diagnosis';
     case 'weather':
       return '/weather';
+    case 'market':
+      return '/market';
     case 'recommendations':
       return '/recommendations';
     case 'assistant':

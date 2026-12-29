@@ -3,6 +3,7 @@ export type DashboardSection =
   | 'farms'
   | 'scanner'
   | 'weather'
+  | 'market'
   | 'recommendations'
   | 'assistant'
   | 'history'

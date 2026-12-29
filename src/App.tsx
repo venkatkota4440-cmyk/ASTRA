@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Session, SupabaseClient } from '@supabase/supabase-js';
-import { AlertTriangle, Loader2, LogOut, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, IndianRupee, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { Language } from './types';
 import { AuthConfig, AuthScreen } from './types/auth';
 import { DashboardSection } from './types/dashboard';
@@ -28,6 +28,7 @@ import { ResetPasswordForm } from './components/auth/ResetPasswordForm';
 import { TermsModal } from './components/auth/TermsModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 import { FarmerDashboard } from './components/onboarding/FarmerDashboard';
+import { MarketPricesView } from './components/market/MarketPricesView';
 import { BrandMark } from './components/auth/BrandMark';
 
 const LANGUAGE_STORAGE_KEY = 'pantamitra_language';
@@ -51,6 +52,10 @@ export default function App() {
   const [dashboardSection, setDashboardSection] = useState<DashboardSection>(() => {
     const m = parseAppRoute(window.location.pathname);
     return m.kind === 'dashboard' ? m.section : 'overview';
+  });
+  const [publicMarketOpen, setPublicMarketOpen] = useState<boolean>(() => {
+    const m = parseAppRoute(window.location.pathname);
+    return m.kind === 'dashboard' && m.section === 'market';
   });
   const [termsOpen, setTermsOpen] = useState(false);
 
@@ -277,10 +282,16 @@ export default function App() {
         return;
       }
       if (!session && (match.kind === 'dashboard' || match.kind === 'onboarding')) {
+        if (match.kind === 'dashboard' && match.section === 'market') {
+          setPublicMarketOpen(true);
+          return;
+        }
+        setPublicMarketOpen(false);
         navigateToPath('/login', true);
         setScreen('login');
         return;
       }
+      setPublicMarketOpen(false);
       if (match.kind === 'auth') {
         setScreen(match.screen);
       } else if (match.kind === 'dashboard') {
@@ -306,11 +317,15 @@ export default function App() {
         const client = getSupabaseClient(config);
 
         if (!client) {
-          // Ensure unauthenticated protected URLs redirect cleanly to /login
-          if (initialMatch.kind === 'dashboard' || initialMatch.kind === 'onboarding') {
+          // Keep /market directly accessible; redirect other protected routes to /login
+          if (initialMatch.kind === 'dashboard' && initialMatch.section === 'market') {
+            setPublicMarketOpen(true);
+          } else if (initialMatch.kind === 'dashboard' || initialMatch.kind === 'onboarding') {
+            setPublicMarketOpen(false);
             navigateToPath('/login', true);
             setScreen('login');
           } else if (initialMatch.kind === 'auth') {
+            setPublicMarketOpen(false);
             setScreen(initialMatch.screen);
           }
           setBooting(false);
@@ -371,15 +386,19 @@ export default function App() {
             force: true,
           });
         } else {
-          // Unauthenticated user: redirect protected URLs to /login
-          if (
+          // Unauthenticated user: allow direct public access to /market, redirect other protected URLs to /login
+          if (initialMatch.kind === 'dashboard' && initialMatch.section === 'market') {
+            setPublicMarketOpen(true);
+          } else if (
             initialMatch.kind === 'dashboard' ||
             initialMatch.kind === 'onboarding' ||
             initialMatch.kind === 'root'
           ) {
+            setPublicMarketOpen(false);
             navigateToPath('/login', true);
             setScreen('login');
           } else if (initialMatch.kind === 'auth') {
+            setPublicMarketOpen(false);
             setScreen(initialMatch.screen);
           }
         }
@@ -660,6 +679,50 @@ export default function App() {
     );
   }
 
+  // 3b. Direct public Live Mandi Market Prices page (/market, /prices)
+  if (publicMarketOpen) {
+    return (
+      <div className="min-h-screen bg-[#F8F8F4] text-[#202820]">
+        <header className="sticky top-0 z-20 bg-[#F8F8F4]/95 backdrop-blur-sm border-b border-[#E8EAE3]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-[#234B36]">
+              <BrandMark className="w-6 h-6" />
+              <span className="font-display text-lg font-semibold tracking-tight">
+                {strings.brand}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setLanguage((prev) => (prev === 'en' ? 'te' : 'en'))}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#DCE0D5] bg-[#FFFFFF] text-xs font-medium text-[#234B36] hover:bg-[#EFF4F0] cursor-pointer"
+              >
+                {language === 'en' ? 'తెలుగు' : 'English'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPublicMarketOpen(false);
+                  setScreen('login');
+                  navigateToPath('/login');
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#234B36] text-white text-xs font-medium hover:bg-[#1B3B2A] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{language === 'te' ? 'లాగిన్' : 'Sign In'}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          <MarketPricesView language={language} />
+        </main>
+      </div>
+    );
+  }
+
   // 4. Unauthenticated Auth Views (/login, /register, /forgot-password, /reset-password)
   const showModeTabs = screen === 'login' || screen === 'signup';
 
@@ -777,6 +840,23 @@ export default function App() {
                 ))}
             </motion.div>
           </AnimatePresence>
+          <div className="pt-2 border-t border-[#E8EAE3] flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setPublicMarketOpen(true);
+                navigateToPath('/market');
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-medium text-[#234B36] hover:bg-[#EFF4F0] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <IndianRupee className="w-3.5 h-3.5" />
+              <span>
+                {language === 'te'
+                  ? 'ప్రత్యక్ష మండి మార్కెట్ ధరలు చూడండి'
+                  : 'View Live Mandi Market Prices'}
+              </span>
+            </button>
+          </div>
         </div>
       </AuthLayout>
 

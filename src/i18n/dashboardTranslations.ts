@@ -7,6 +7,7 @@ export interface DashboardStrings {
     farms: string;
     scanner: string;
     weather: string;
+    market: string;
     recommendations: string;
     assistant: string;
     history: string;
@@ -151,6 +152,7 @@ export const DASHBOARD_STRINGS: Record<Language, DashboardStrings> = {
       farms: 'My Farms',
       scanner: 'Crop Disease Scanner',
       weather: 'Weather Advisory',
+      market: 'Market Prices',
       recommendations: 'Crop Recommendations',
       assistant: 'PantaMitra AI Assistant',
       history: 'Diagnosis History',
@@ -302,6 +304,7 @@ export const DASHBOARD_STRINGS: Record<Language, DashboardStrings> = {
       farms: 'నా పొలాలు',
       scanner: 'పంట వ్యాధి స్కానర్',
       weather: 'వాతావరణ సలహా',
+      market: 'మార్కెట్ ధరలు',
       recommendations: 'పంట సిఫార్సులు',
       assistant: 'పంటమిత్ర AI సహాయకుడు',
       history: 'పరిశీలన చరిత్ర',
