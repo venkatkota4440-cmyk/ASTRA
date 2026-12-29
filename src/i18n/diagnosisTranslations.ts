@@ -203,7 +203,7 @@ export const DIAGNOSIS_STRINGS: Record<Language, DiagnosisStrings> = {
     savedButton: 'Saved to history',
     saveError: 'Could not save diagnosis to Supabase. Please retry.',
     schemaMissingSave:
-      'The crop_diagnoses table is not created in Supabase yet. Run supabase/schema.sql in your SQL Editor.',
+      'The diagnoses table is not created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql) in your SQL Editor.',
     downloadReport: 'Download report',
     shareReport: 'Share report',
     copiedReport: 'Report copied to clipboard',
@@ -216,7 +216,7 @@ export const DIAGNOSIS_STRINGS: Record<Language, DiagnosisStrings> = {
       'After analyzing a leaf photo in the Crop Disease Scanner, click Save diagnosis to keep it in your private history.',
     historyStartScan: 'Open scanner',
     historySchemaMissing:
-      'The crop_diagnoses table has not been created in Supabase yet. Run supabase/schema.sql in your SQL Editor.',
+      'The diagnoses table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql) in your SQL Editor.',
     historyViewDetails: 'View report',
     historyBack: 'Back to history',
     historyLowConfidenceTag: 'Uncertain — review advised',
@@ -336,7 +336,7 @@ export const DIAGNOSIS_STRINGS: Record<Language, DiagnosisStrings> = {
     savedButton: 'చరిత్రలో సేవ్ అయింది',
     saveError: 'Supabase లో సేవ్ చేయడం సాధ్యపడలేదు. దయచేసి మళ్లీ ప్రయత్నించండి.',
     schemaMissingSave:
-      'Supabase లో crop_diagnoses పట్టిక ఇంకా సృష్టించబడలేదు. దయచేసి supabase/schema.sql ను రన్ చేయండి.',
+      'Supabase లో diagnoses పట్టిక ఇంకా సృష్టించబడలేదు. దయచేసి supabase/migrations/ (లేదా supabase/schema.sql) ను రన్ చేయండి.',
     downloadReport: 'నివేదిక డౌన్‌లోడ్',
     shareReport: 'నివేదిక పంచుకోండి',
     copiedReport: 'నివేదిక క్లిప్‌బోర్డ్‌కు కాపీ అయింది',
@@ -349,7 +349,7 @@ export const DIAGNOSIS_STRINGS: Record<Language, DiagnosisStrings> = {
       'పంట వ్యాధి స్కానర్‌లో ఆకును విశ్లేషించిన తర్వాత, మీ ప్రైవేట్ చరిత్ర కోసం పరిశీలన సేవ్ చేయండి బటన్‌ను క్లిక్ చేయండి.',
     historyStartScan: 'స్కానర్ తెరవండి',
     historySchemaMissing:
-      'Supabase లో crop_diagnoses పట్టిక ఇంకా సృష్టించబడలేదు. దయచేసి supabase/schema.sql ను రన్ చేయండి.',
+      'Supabase లో diagnoses పట్టిక ఇంకా సృష్టించబడలేదు. దయచేసి supabase/migrations/ (లేదా supabase/schema.sql) ను రన్ చేయండి.',
     historyViewDetails: 'నివేదిక చూడండి',
     historyBack: 'చరిత్రకు తిరిగి వెళ్లండి',
     historyLowConfidenceTag: 'అనిశ్చితి — తనిఖీ సూచించబడింది',

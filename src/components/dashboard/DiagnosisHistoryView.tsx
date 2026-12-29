@@ -299,6 +299,8 @@ export function DiagnosisHistoryView({
                         <img
                           src={item.signed_image_url}
                           alt={item.crop_name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (

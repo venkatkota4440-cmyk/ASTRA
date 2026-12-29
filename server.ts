@@ -8,6 +8,12 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { z } from 'zod';
+import {
+  DB_TABLES,
+  LEGACY_TABLES,
+  STORAGE_BUCKETS,
+  isTableMissingError,
+} from './src/lib/dbContracts.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +24,12 @@ const isProduction = process.env.NODE_ENV === 'production';
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+app.use((_req: Request, res: Response, next: express.NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'microphone=(self), geolocation=(self), camera=(self)');
+  next();
+});
 app.use(express.json({ limit: '8mb' }));
 
 // Bounded sliding-window rate limiter to protect backend endpoints while distinguishing
@@ -390,27 +402,32 @@ async function persistDiagnosisToSupabase(opts: {
   // Server-generated UUID filename scoped inside the authenticated farmer's folder
   const objectPath = `${opts.userId}/${crypto.randomUUID()}.${ext}`;
 
-  // Upload to private crop-images bucket (non-fatal if bucket policies are not applied yet)
-  let savedImagePath: string | null = null;
-  const uploadRes = await opts.supabase.storage
-    .from('crop-images')
-    .upload(objectPath, opts.imageBuffer, {
-      contentType: opts.mimeType,
-      upsert: false,
-    });
-  if (!uploadRes.error && uploadRes.data?.path) {
-    savedImagePath = uploadRes.data.path;
-  } else if (uploadRes.error) {
-    console.warn('Private image upload skipped or failed:', uploadRes.error.message);
-  }
+  // Upload to canonical private 'farmer-crop-images' bucket (falls back to legacy 'crop-images' if bucket is not yet created)
+  const uploaded = await uploadPrivateCropImage(
+    opts.supabase,
+    objectPath,
+    opts.imageBuffer,
+    opts.mimeType
+  );
+  const savedImagePath = uploaded.path;
+  const savedBucket = uploaded.bucket;
 
-  const { data, error } = await opts.supabase
-    .from('crop_diagnoses')
+  const derivedSeverity =
+    opts.result.severity === 'low' ||
+    opts.result.severity === 'moderate' ||
+    opts.result.severity === 'high' ||
+    opts.result.severity === 'uncertain'
+      ? opts.result.severity
+      : 'uncertain';
+
+  let insertRes = await opts.supabase
+    .from(DB_TABLES.diagnoses)
     .insert({
       farmer_id: opts.userId,
       field_id: opts.fieldId,
       crop_name: opts.cropName,
       image_path: savedImagePath,
+      severity: derivedSeverity,
       result_json: opts.result,
       confidence: opts.result.confidence,
       language: opts.language,
@@ -418,16 +435,34 @@ async function persistDiagnosisToSupabase(opts: {
     .select('*')
     .single();
 
+  if (isTableMissingError(insertRes.error)) {
+    insertRes = await opts.supabase
+      .from(LEGACY_TABLES.cropDiagnoses)
+      .insert({
+        farmer_id: opts.userId,
+        field_id: opts.fieldId,
+        crop_name: opts.cropName,
+        image_path: savedImagePath,
+        result_json: opts.result,
+        confidence: opts.result.confidence,
+        language: opts.language,
+      })
+      .select('*')
+      .single();
+  }
+
+  const { data, error } = insertRes;
+
   if (error) {
-    if (savedImagePath) {
-      await opts.supabase.storage.from('crop-images').remove([savedImagePath]);
+    if (savedImagePath && savedBucket) {
+      await opts.supabase.storage.from(savedBucket).remove([savedImagePath]);
     }
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       return {
         errorStatus: 503,
         errorCode: 'SCHEMA_MISSING',
         errorMessage:
-          'The crop_diagnoses table has not been created in Supabase yet. Run supabase/schema.sql in your SQL Editor.',
+          'The diagnoses table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql) in your SQL Editor.',
       };
     }
     return {
@@ -437,15 +472,9 @@ async function persistDiagnosisToSupabase(opts: {
     };
   }
 
-  let signedImageUrl: string | null = null;
-  if (savedImagePath) {
-    const signedRes = await opts.supabase.storage
-      .from('crop-images')
-      .createSignedUrl(savedImagePath, 3600);
-    if (!signedRes.error && signedRes.data?.signedUrl) {
-      signedImageUrl = signedRes.data.signedUrl;
-    }
-  }
+  const signedImageUrl = savedImagePath
+    ? await createPrivateCropSignedUrl(opts.supabase, savedImagePath, savedBucket)
+    : null;
 
   return {
     record: {
@@ -453,6 +482,122 @@ async function persistDiagnosisToSupabase(opts: {
       signed_image_url: signedImageUrl,
     },
   };
+}
+
+async function uploadPrivateCropImage(
+  supabase: SupabaseClient,
+  objectPath: string,
+  buffer: Buffer,
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp'
+): Promise<{ path: string | null; bucket: string | null }> {
+  const primary = await supabase.storage
+    .from(STORAGE_BUCKETS.farmerCropImages)
+    .upload(objectPath, buffer, { contentType: mimeType, upsert: false });
+
+  if (!primary.error && primary.data?.path) {
+    return { path: primary.data.path, bucket: STORAGE_BUCKETS.farmerCropImages };
+  }
+
+  const errMsg = (primary.error?.message || '').toLowerCase();
+  if (errMsg.includes('bucket') && errMsg.includes('not found')) {
+    const legacy = await supabase.storage
+      .from(STORAGE_BUCKETS.legacyCropImages)
+      .upload(objectPath, buffer, { contentType: mimeType, upsert: false });
+    if (!legacy.error && legacy.data?.path) {
+      return { path: legacy.data.path, bucket: STORAGE_BUCKETS.legacyCropImages };
+    }
+    if (legacy.error) {
+      console.warn('Legacy private image upload skipped or failed:', legacy.error.message);
+    }
+    return { path: null, bucket: null };
+  }
+
+  if (primary.error) {
+    console.warn('Private image upload skipped or failed:', primary.error.message);
+  }
+  return { path: null, bucket: null };
+}
+
+async function createPrivateCropSignedUrl(
+  supabase: SupabaseClient,
+  imagePath: string,
+  preferredBucket?: string | null
+): Promise<string | null> {
+  const buckets = preferredBucket
+    ? [
+        preferredBucket,
+        preferredBucket === STORAGE_BUCKETS.farmerCropImages
+          ? STORAGE_BUCKETS.legacyCropImages
+          : STORAGE_BUCKETS.farmerCropImages,
+      ]
+    : [STORAGE_BUCKETS.farmerCropImages, STORAGE_BUCKETS.legacyCropImages];
+
+  for (const bucket of buckets) {
+    const signed = await supabase.storage.from(bucket).createSignedUrl(imagePath, 3600);
+    if (!signed.error && signed.data?.signedUrl) {
+      return signed.data.signedUrl;
+    }
+  }
+  return null;
+}
+
+const weatherPersistTracker = new Map<string, number>();
+const WEATHER_PERSIST_INTERVAL_MS = 15 * 60 * 1000;
+
+async function persistWeatherRecordIfAuthenticated(
+  req: Request,
+  payload: NormalizedWeatherPayload,
+  stale: boolean
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) return;
+    const token = authHeader.slice(7).trim();
+    if (!token) return;
+    const sb = getPublicSupabaseConfig();
+    if (!sb.configured) return;
+
+    const client = createClient(sb.supabaseUrl, sb.supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: userData, error: userErr } = await client.auth.getUser(token);
+    if (userErr || !userData?.user) return;
+
+    const key = `${userData.user.id}:${payload.latitude.toFixed(2)},${payload.longitude.toFixed(2)}`;
+    const now = Date.now();
+    const last = weatherPersistTracker.get(key) ?? 0;
+    if (now - last < WEATHER_PERSIST_INTERVAL_MS) return;
+
+    weatherPersistTracker.set(key, now);
+    if (weatherPersistTracker.size > 1000) {
+      const oldest = weatherPersistTracker.keys().next().value;
+      if (oldest) weatherPersistTracker.delete(oldest);
+    }
+
+    const today = payload.daily[0] ?? null;
+    await client.from(DB_TABLES.weatherRecords).insert({
+      farmer_id: userData.user.id,
+      source: 'open-meteo',
+      latitude: payload.latitude,
+      longitude: payload.longitude,
+      timezone: payload.timezone,
+      observed_at: payload.fetchedAt,
+      expires_at: new Date(now + WEATHER_CACHE_TTL_MS).toISOString(),
+      is_stale: stale,
+      temperature_c: payload.current.temperatureC,
+      apparent_temperature_c: payload.current.feelsLikeC,
+      relative_humidity_pct: payload.current.humidityPercent,
+      rainfall_mm: payload.current.precipitationMm,
+      precipitation_prob_pct: payload.current.precipitationProbability ?? today?.precipitationProbMax ?? null,
+      wind_speed_kmh: payload.current.windSpeedKmh,
+      weather_code: payload.current.weatherCode,
+      current_json: payload.current,
+      forecast_json: payload.daily,
+    });
+  } catch {
+    // Non-blocking best-effort snapshot persistence
+  }
 }
 
 function verifyImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
@@ -512,6 +657,26 @@ function getPublicSupabaseConfig() {
     phoneAuthEnabled: configured && process.env.SUPABASE_PHONE_AUTH_ENABLED === 'true',
   };
 }
+
+// Dedicated health-check endpoint for deployment monitors & load balancers
+app.get('/api/health', (_req: Request, res: Response) => {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+  const sb = getPublicSupabaseConfig();
+
+  res.status(200).json({
+    status: 'ok',
+    service: 'pantamitra-ai',
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    freeTierOnly: true,
+    checks: {
+      gemini: geminiConfigured ? 'configured' : 'missing',
+      supabase: sb.configured ? 'configured' : 'missing',
+      openMeteo: 'available',
+    },
+  });
+});
 
 // Health & real integration readiness (never returns keys or secret values)
 app.get('/api/status', (_req: Request, res: Response) => {
@@ -1228,6 +1393,7 @@ app.get('/api/v1/weather/current', weatherReadLimiter, async (req: Request, res:
       parsed.data.lon,
       parsed.data.refresh === '1' || parsed.data.refresh === 'true'
     );
+    void persistWeatherRecordIfAuthenticated(req, result.payload, result.stale);
     const today = result.payload.daily[0] ?? null;
     res.json({
       source: result.payload.source,
@@ -1374,7 +1540,7 @@ app.get('/api/v1/weather/advisory', weatherAdvisoryLimiter, async (req: Request,
 });
 
 // Multimodal crop leaf inspection powered by Gemini Interactions API
-app.post('/api/inspect-crop', async (req: Request, res: Response) => {
+app.post('/api/inspect-crop', diagnosisWriteLimiter, async (req: Request, res: Response) => {
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
@@ -1537,7 +1703,7 @@ CRITICAL AGRICULTURAL SAFETY RULES (MUST FOLLOW WITHOUT EXCEPTION):
 });
 
 // Seasonal crop guidance powered by Gemini Interactions API
-app.post('/api/crop-guidance', async (req: Request, res: Response) => {
+app.post('/api/crop-guidance', recommendationsWriteLimiter, async (req: Request, res: Response) => {
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
@@ -1981,18 +2147,29 @@ app.get('/api/v1/diagnosis/history', diagnosisReadLimiter, async (req: Request, 
   const auth = await requireAuthenticatedFarmer(req, res);
   if (!auth) return;
 
-  const { data, error } = await auth.supabase
-    .from('crop_diagnoses')
+  let histRes = await auth.supabase
+    .from(DB_TABLES.diagnoses)
     .select('id, farmer_id, field_id, crop_name, image_path, result_json, confidence, language, created_at')
     .eq('farmer_id', auth.user.id)
     .order('created_at', { ascending: false })
     .limit(50);
 
+  if (isTableMissingError(histRes.error)) {
+    histRes = await auth.supabase
+      .from(LEGACY_TABLES.cropDiagnoses)
+      .select('id, farmer_id, field_id, crop_name, image_path, result_json, confidence, language, created_at')
+      .eq('farmer_id', auth.user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+  }
+
+  const { data, error } = histRes;
+
   if (error) {
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       res.status(503).json({
         code: 'SCHEMA_MISSING',
-        error: 'The crop_diagnoses table has not been created in Supabase yet. Run supabase/schema.sql.',
+        error: 'The diagnoses table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
         records: [],
       });
       return;
@@ -2015,15 +2192,9 @@ app.get('/api/v1/diagnosis/history', diagnosisReadLimiter, async (req: Request, 
 
   const withSignedUrls = await Promise.all(
     rows.map(async (row) => {
-      let signed_image_url: string | null = null;
-      if (row.image_path) {
-        const signed = await auth.supabase.storage
-          .from('crop-images')
-          .createSignedUrl(row.image_path, 3600);
-        if (!signed.error && signed.data?.signedUrl) {
-          signed_image_url = signed.data.signedUrl;
-        }
-      }
+      const signed_image_url = row.image_path
+        ? await createPrivateCropSignedUrl(auth.supabase, row.image_path)
+        : null;
       return { ...row, signed_image_url };
     })
   );
@@ -2041,18 +2212,29 @@ app.get('/api/v1/diagnosis/:diagnosisId', diagnosisReadLimiter, async (req: Requ
     return;
   }
 
-  const { data, error } = await auth.supabase
-    .from('crop_diagnoses')
+  let detailRes = await auth.supabase
+    .from(DB_TABLES.diagnoses)
     .select('id, farmer_id, field_id, crop_name, image_path, result_json, confidence, language, created_at')
     .eq('id', diagnosisId)
     .eq('farmer_id', auth.user.id)
     .maybeSingle();
 
+  if (isTableMissingError(detailRes.error)) {
+    detailRes = await auth.supabase
+      .from(LEGACY_TABLES.cropDiagnoses)
+      .select('id, farmer_id, field_id, crop_name, image_path, result_json, confidence, language, created_at')
+      .eq('id', diagnosisId)
+      .eq('farmer_id', auth.user.id)
+      .maybeSingle();
+  }
+
+  const { data, error } = detailRes;
+
   if (error) {
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       res.status(503).json({
         code: 'SCHEMA_MISSING',
-        error: 'The crop_diagnoses table has not been created in Supabase yet. Run supabase/schema.sql.',
+        error: 'The diagnoses table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
       });
       return;
     }
@@ -2065,16 +2247,10 @@ app.get('/api/v1/diagnosis/:diagnosisId', diagnosisReadLimiter, async (req: Requ
     return;
   }
 
-  let signed_image_url: string | null = null;
   const imagePath = (data as { image_path?: string | null }).image_path;
-  if (imagePath) {
-    const signed = await auth.supabase.storage
-      .from('crop-images')
-      .createSignedUrl(imagePath, 3600);
-    if (!signed.error && signed.data?.signedUrl) {
-      signed_image_url = signed.data.signedUrl;
-    }
-  }
+  const signed_image_url = imagePath
+    ? await createPrivateCropSignedUrl(auth.supabase, imagePath)
+    : null;
 
   res.json({ record: { ...(data as Record<string, unknown>), signed_image_url } });
 });
@@ -2427,8 +2603,8 @@ app.post('/api/v1/recommendations/save', recommendationsWriteLimiter, async (req
     return;
   }
 
-  const { data, error } = await auth.supabase
-    .from('crop_advisories')
+  let saveRecRes = await auth.supabase
+    .from(DB_TABLES.cropRecommendations)
     .insert({
       farmer_id: auth.user.id,
       district_label: parsed.data.districtLabel,
@@ -2442,11 +2618,30 @@ app.post('/api/v1/recommendations/save', recommendationsWriteLimiter, async (req
     .select('id, district_label, soil_type, season, water_source, language, weather_snapshot, advisory_result, created_at')
     .single();
 
+  if (isTableMissingError(saveRecRes.error)) {
+    saveRecRes = await auth.supabase
+      .from(LEGACY_TABLES.cropAdvisories)
+      .insert({
+        farmer_id: auth.user.id,
+        district_label: parsed.data.districtLabel,
+        soil_type: parsed.data.soilType,
+        season: parsed.data.season,
+        water_source: parsed.data.waterSource,
+        language: parsed.data.language,
+        weather_snapshot: parsed.data.weatherSnapshot ?? null,
+        advisory_result: parsed.data.result,
+      })
+      .select('id, district_label, soil_type, season, water_source, language, weather_snapshot, advisory_result, created_at')
+      .single();
+  }
+
+  const { data, error } = saveRecRes;
+
   if (error) {
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       res.status(503).json({
         code: 'SCHEMA_MISSING',
-        error: 'The crop_advisories table has not been created in Supabase yet. Run supabase/schema.sql.',
+        error: 'The crop_recommendations table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
       });
       return;
     }
@@ -2462,18 +2657,29 @@ app.get('/api/v1/recommendations/history', recommendationsReadLimiter, async (re
   const auth = await requireAuthenticatedFarmer(req, res);
   if (!auth) return;
 
-  const { data, error } = await auth.supabase
-    .from('crop_advisories')
+  let recHistRes = await auth.supabase
+    .from(DB_TABLES.cropRecommendations)
     .select('id, district_label, soil_type, season, water_source, language, weather_snapshot, advisory_result, created_at')
     .eq('farmer_id', auth.user.id)
     .order('created_at', { ascending: false })
     .limit(50);
 
+  if (isTableMissingError(recHistRes.error)) {
+    recHistRes = await auth.supabase
+      .from(LEGACY_TABLES.cropAdvisories)
+      .select('id, district_label, soil_type, season, water_source, language, weather_snapshot, advisory_result, created_at')
+      .eq('farmer_id', auth.user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+  }
+
+  const { data, error } = recHistRes;
+
   if (error) {
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       res.status(503).json({
         code: 'SCHEMA_MISSING',
-        error: 'The crop_advisories table has not been created in Supabase yet. Run supabase/schema.sql.',
+        error: 'The crop_recommendations table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
         records: [],
       });
       return;
@@ -2578,6 +2784,15 @@ const assistantChatSchema = z.object({
   language: z.enum(['en', 'te']).default('en'),
   imageBase64: z.string().min(64).max(7_500_000).nullable().optional(),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).nullable().optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().trim().min(1).max(2000),
+      })
+    )
+    .max(14)
+    .optional(),
 });
 
 async function executeAssistantTool(
@@ -2689,12 +2904,21 @@ async function executeAssistantTool(
   if (toolName === 'get_diagnosis_history') {
     const limitRaw = typeof args.limit === 'number' ? Math.round(args.limit) : 5;
     const limit = Math.max(1, Math.min(10, limitRaw));
-    const { data, error } = await auth.supabase
-      .from('crop_diagnoses')
+    let diagToolRes = await auth.supabase
+      .from(DB_TABLES.diagnoses)
       .select('id, crop_name, confidence, language, result_json, created_at')
       .eq('farmer_id', auth.user.id)
       .order('created_at', { ascending: false })
       .limit(limit);
+    if (isTableMissingError(diagToolRes.error)) {
+      diagToolRes = await auth.supabase
+        .from(LEGACY_TABLES.cropDiagnoses)
+        .select('id, crop_name, confidence, language, result_json, created_at')
+        .eq('farmer_id', auth.user.id)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+    }
+    const { data, error } = diagToolRes;
     if (error) {
       return { ok: false, tool: 'get_diagnosis_history', data: { available: false, records: [] } };
     }
@@ -2726,17 +2950,26 @@ async function executeAssistantTool(
 
     const [farmRes, savedAdvRes] = await Promise.all([
       auth.supabase
-        .from('farms')
+        .from(DB_TABLES.farms)
         .select('village, district, soil_type, irrigation_type, total_area, area_unit')
         .eq('farmer_id', auth.user.id)
         .limit(1)
         .maybeSingle(),
-      auth.supabase
-        .from('crop_advisories')
-        .select('district_label, soil_type, season, water_source, created_at, advisory_result')
-        .eq('farmer_id', auth.user.id)
-        .order('created_at', { ascending: false })
-        .limit(3),
+      (async () => {
+        const primary = await auth.supabase
+          .from(DB_TABLES.cropRecommendations)
+          .select('district_label, soil_type, season, water_source, created_at, advisory_result')
+          .eq('farmer_id', auth.user.id)
+          .order('created_at', { ascending: false })
+          .limit(3);
+        if (!isTableMissingError(primary.error)) return primary;
+        return auth.supabase
+          .from(LEGACY_TABLES.cropAdvisories)
+          .select('district_label, soil_type, season, water_source, created_at, advisory_result')
+          .eq('farmer_id', auth.user.id)
+          .order('created_at', { ascending: false })
+          .limit(3);
+      })(),
     ]);
 
     const farmSoil = params.soilType || farmRes.data?.soil_type || 'Not provided';
@@ -2860,6 +3093,9 @@ app.post('/api/v1/assistant/chat', assistantChatLimiter, async (req: Request, re
         priorMessages = (msgRes.data as Array<{ role: 'user' | 'assistant'; content: string }>).reverse();
       }
     }
+  } else if (Array.isArray(parsed.data.history) && parsed.data.history.length > 0) {
+    // Fallback for in-session multi-turn context before Supabase chat tables are migrated
+    priorMessages = parsed.data.history.slice(-14);
   }
 
   const systemInstruction = [
@@ -2969,21 +3205,25 @@ app.post('/api/v1/assistant/chat', assistantChatLimiter, async (req: Request, re
   const toolsList = Array.from(toolsUsed);
   const nowIso = new Date().toISOString();
 
-  // Persist optional image to private crop-images bucket
+  // Persist optional image to private 'farmer-crop-images' bucket (legacy fallback if not yet created)
   let uploadedImagePath: string | null = null;
   let signedImageUrl: string | null = null;
   if (persistenceAvailable && imageBuffer && normalizedMime) {
     const ext = normalizedMime === 'image/png' ? 'png' : normalizedMime === 'image/webp' ? 'webp' : 'jpg';
     const pathKey = `${auth.user.id}/assistant/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const up = await auth.supabase.storage
-      .from('crop-images')
-      .upload(pathKey, imageBuffer, { contentType: normalizedMime, upsert: false });
-    if (!up.error) {
-      uploadedImagePath = pathKey;
-      const signed = await auth.supabase.storage.from('crop-images').createSignedUrl(pathKey, 3600);
-      if (!signed.error && signed.data?.signedUrl) {
-        signedImageUrl = signed.data.signedUrl;
-      }
+    const uploaded = await uploadPrivateCropImage(
+      auth.supabase,
+      pathKey,
+      imageBuffer,
+      normalizedMime
+    );
+    if (uploaded.path) {
+      uploadedImagePath = uploaded.path;
+      signedImageUrl = await createPrivateCropSignedUrl(
+        auth.supabase,
+        uploaded.path,
+        uploaded.bucket
+      );
     }
   }
 
@@ -3180,15 +3420,9 @@ app.get('/api/v1/assistant/conversations/:id', assistantReadLimiter, async (req:
 
   const messagesWithUrls = await Promise.all(
     rows.map(async (row) => {
-      let signed_image_url: string | null = null;
-      if (row.image_path) {
-        const signed = await auth.supabase.storage
-          .from('crop-images')
-          .createSignedUrl(row.image_path, 3600);
-        if (!signed.error && signed.data?.signedUrl) {
-          signed_image_url = signed.data.signedUrl;
-        }
-      }
+      const signed_image_url = row.image_path
+        ? await createPrivateCropSignedUrl(auth.supabase, row.image_path)
+        : null;
       return { ...row, signed_image_url };
     })
   );
@@ -3207,16 +3441,16 @@ app.delete('/api/v1/assistant/conversations/:id', assistantChatLimiter, async (r
   }
 
   const { error } = await auth.supabase
-    .from('conversations')
+    .from(DB_TABLES.conversations)
     .delete()
     .eq('id', convId)
     .eq('farmer_id', auth.user.id);
 
   if (error) {
-    if (error.code === 'PGRST205') {
+    if (isTableMissingError(error)) {
       res.status(503).json({
         code: 'SCHEMA_MISSING',
-        error: 'The conversations table has not been created in Supabase yet. Run supabase/schema.sql.',
+        error: 'The conversations table has not been created in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
       });
       return;
     }
@@ -3227,11 +3461,96 @@ app.delete('/api/v1/assistant/conversations/:id', assistantChatLimiter, async (r
   res.json({ deleted: true, id: convId });
 });
 
+// Module 09 — Read-only database contract readiness probe (scoped to authenticated farmer)
+app.get('/api/v1/db/schema-status', assistantReadLimiter, async (req: Request, res: Response) => {
+  const auth = await requireAuthenticatedFarmer(req, res);
+  if (!auth) return;
+
+  const requiredTables = Object.values(DB_TABLES);
+  const statuses = await Promise.all(
+    requiredTables.map(async (tableName) => {
+      const check = await auth.supabase
+        .from(tableName)
+        .select('id', { count: 'exact', head: true });
+      return {
+        table: tableName,
+        ready: !isTableMissingError(check.error),
+        errorCode: isTableMissingError(check.error) ? check.error?.code ?? 'MISSING' : null,
+      };
+    })
+  );
+
+  res.json({
+    tables: statuses,
+    allReady: statuses.every((s) => s.ready),
+    storageBucket: STORAGE_BUCKETS.farmerCropImages,
+  });
+});
+
 // Mount Vite in dev or serve built SPA in production
 async function startServer() {
   if (!isProduction) {
+    const enableLocalHmr = process.env.ENABLE_LOCAL_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
+
+    // Vite 8.4.6 still emits /@vite/client with a hardcoded port 24678 WebSocket even when
+    // server.hmr and server.ws are false. Serving this minimal dev stub keeps CSS style injection
+    // and import.meta.hot APIs intact without opening a failing WebSocket through the HTTPS proxy.
+    if (!enableLocalHmr) {
+      const noWsViteClient = `
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + hash;
+}
+export class ErrorOverlay extends HTMLElement {}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+`.trim();
+      app.get('/@vite/client', (_req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(noWsViteClient);
+      });
+    }
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableLocalHmr,
+        ws: enableLocalHmr ? {} : false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

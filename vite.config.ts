@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -33,17 +33,31 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {name: 'vendor-react', test: /node_modules[\\/](react|react-dom)[\\/]/},
+              {name: 'vendor-motion', test: /node_modules[\\/]framer-motion[\\/]/},
+              {name: 'vendor-supabase', test: /node_modules[\\/]@supabase[\\/]/},
+              {name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/},
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
+      // HMR & WebSocket are disabled in AI Studio via DISABLE_HMR env var and behind proxied dev previews.
+      // In Vite 8, server.ws must also be false to prevent /@vite/client from opening a WebSocket on port 24678.
+      hmr: process.env.ENABLE_LOCAL_HMR === 'true' && process.env.DISABLE_HMR !== 'true',
+      ws: process.env.ENABLE_LOCAL_HMR === 'true' && process.env.DISABLE_HMR !== 'true' ? {} : false,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

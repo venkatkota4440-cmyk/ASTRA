@@ -28,6 +28,7 @@ import {
 } from '../../data/indianFarming';
 import { buildWeatherFieldNotes } from '../../lib/weatherCodes';
 import { loadFarmerWorkspace } from '../../lib/supabaseClient';
+import { DB_TABLES, LEGACY_TABLES, isTableMissingError } from '../../lib/dbContracts';
 import { DashboardShell } from '../dashboard/DashboardShell';
 import { OverviewView } from '../dashboard/OverviewView';
 import { DiagnosisHistoryView } from '../dashboard/DiagnosisHistoryView';
@@ -160,12 +161,21 @@ export function FarmerDashboard({
       })
         .then(async (r) => ({ status: r.status, body: await r.json() }))
         .catch(() => ({ status: 0, body: { records: [] } })),
-      supabase
-        .from('crop_advisories')
-        .select('id, district_label, soil_type, season, water_source, language, created_at')
-        .eq('farmer_id', session.user.id)
-        .order('created_at', { ascending: false })
-        .limit(10),
+      (async () => {
+        const primary = await supabase
+          .from(DB_TABLES.cropRecommendations)
+          .select('id, district_label, soil_type, season, water_source, language, created_at')
+          .eq('farmer_id', session.user.id)
+          .order('created_at', { ascending: false })
+          .limit(10);
+        if (!isTableMissingError(primary.error)) return primary;
+        return supabase
+          .from(LEGACY_TABLES.cropAdvisories)
+          .select('id, district_label, soil_type, season, water_source, language, created_at')
+          .eq('farmer_id', session.user.id)
+          .order('created_at', { ascending: false })
+          .limit(10);
+      })(),
     ]);
 
     if (ws.errorCode) {

@@ -253,7 +253,7 @@ export const RECOMMENDATION_STRINGS: Record<Language, RecommendationStrings> = {
     historyBackToForm: 'New recommendation',
     historyCountLabel: 'Saved',
     historySchemaMissing:
-      'The crop_advisories table is not available in Supabase yet. Run supabase/schema.sql.',
+      'The crop_recommendations table is not available in Supabase yet. Run supabase/migrations/ (or supabase/schema.sql).',
     historyError: 'Unable to load saved recommendations right now.',
     historyCropsCount: 'crop options',
   },
@@ -380,7 +380,7 @@ export const RECOMMENDATION_STRINGS: Record<Language, RecommendationStrings> = {
     historyBackToForm: 'కొత్త సిఫార్సు',
     historyCountLabel: 'సేవ్ చేసినవి',
     historySchemaMissing:
-      'Supabase లో crop_advisories పట్టిక అందుబాటులో లేదు. supabase/schema.sql రన్ చేయండి.',
+      'Supabase లో crop_recommendations పట్టిక అందుబాటులో లేదు. supabase/migrations/ (లేదా supabase/schema.sql) రన్ చేయండి.',
     historyError: 'ప్రస్తుతం సేవ్ చేసిన సిఫార్సులను లోడ్ చేయలేకపోయాము.',
     historyCropsCount: 'పంట ఎంపికలు',
   },

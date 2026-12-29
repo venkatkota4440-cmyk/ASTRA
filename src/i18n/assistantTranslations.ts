@@ -35,6 +35,35 @@ export interface AssistantStrings {
   assistantLabel: string;
   loadingHistory: string;
   loadingMessages: string;
+  voice: {
+    startMic: string;
+    stopMic: string;
+    cancelMic: string;
+    listeningLabel: string;
+    recordingBadge: string;
+    previewHeading: string;
+    previewEmpty: string;
+    editHint: string;
+    autoReadToggle: string;
+    listen: string;
+    pause: string;
+    resume: string;
+    stop: string;
+    speaking: string;
+    paused: string;
+    unsupportedInput: string;
+    unsupportedOutput: string;
+    noTeluguVoiceNote: string;
+    playbackError: string;
+    errors: {
+      unsupported: string;
+      permission_denied: string;
+      no_speech: string;
+      no_microphone: string;
+      network: string;
+      unknown: string;
+    };
+  };
 }
 
 export const ASSISTANT_STRINGS: Record<Language, AssistantStrings> = {
@@ -88,6 +117,39 @@ export const ASSISTANT_STRINGS: Record<Language, AssistantStrings> = {
     assistantLabel: 'PantaMitra AI',
     loadingHistory: 'Loading conversations...',
     loadingMessages: 'Loading messages...',
+    voice: {
+      startMic: 'Speak',
+      stopMic: 'Stop recording',
+      cancelMic: 'Cancel',
+      listeningLabel: 'Listening',
+      recordingBadge: 'Recording',
+      previewHeading: 'Live speech transcript',
+      previewEmpty: 'Speak clearly into your microphone...',
+      editHint: 'Recognized text appears in the box below so you can edit it before sending.',
+      autoReadToggle: 'Read replies aloud',
+      listen: 'Listen',
+      pause: 'Pause',
+      resume: 'Resume',
+      stop: 'Stop',
+      speaking: 'Reading aloud...',
+      paused: 'Playback paused',
+      unsupportedInput:
+        'Voice input is not supported in this browser. You can still type your question normally below.',
+      unsupportedOutput:
+        'Voice playback is not supported in this browser.',
+      noTeluguVoiceNote:
+        'No dedicated Telugu (te-IN) voice was detected on this device; browser default voice will be used.',
+      playbackError: 'Could not play voice response on this device.',
+      errors: {
+        unsupported: 'Voice recognition is not supported in this browser.',
+        permission_denied:
+          'Microphone permission was denied. Allow microphone access in browser settings or type your message.',
+        no_speech: 'No speech was detected. Please try speaking again closer to the microphone.',
+        no_microphone: 'No microphone was found on this device. Please type your message instead.',
+        network: 'Speech recognition encountered a network issue. Please retry or type below.',
+        unknown: 'Could not capture voice input. Please try again or type below.',
+      },
+    },
   },
   te: {
     title: 'పంటమిత్ర AI సహాయకుడు',
@@ -139,5 +201,38 @@ export const ASSISTANT_STRINGS: Record<Language, AssistantStrings> = {
     assistantLabel: 'పంటమిత్ర AI',
     loadingHistory: 'సంభాషణలు లోడ్ అవుతున్నాయి...',
     loadingMessages: 'సందేశాలు లోడ్ అవుతున్నాయి...',
+    voice: {
+      startMic: 'మాట్లాడండి',
+      stopMic: 'రికార్డింగ్ ఆపండి',
+      cancelMic: 'రద్దు',
+      listeningLabel: 'వింటోంది',
+      recordingBadge: 'రికార్డ్ అవుతోంది',
+      previewHeading: 'ప్రత్యక్ష మాటల టెక్స్ట్',
+      previewEmpty: 'మైక్రోఫోన్‌లో స్పష్టంగా మాట్లాడండి...',
+      editHint: 'గుర్తించిన టెక్స్ట్ క్రింది బాక్స్‌లో వస్తుంది — పంపే ముందు సరిచేసుకోవచ్చు.',
+      autoReadToggle: 'సమాధానాన్ని వినిపించండి',
+      listen: 'వినండి',
+      pause: 'ఆపండి',
+      resume: 'కొనసాగించండి',
+      stop: 'నిలిపివేయండి',
+      speaking: 'చదువుతోంది...',
+      paused: 'వినిపించడం ఆగింది',
+      unsupportedInput:
+        'ఈ బ్రౌజర్‌లో వాయిస్ ఇన్‌పుట్ సపోర్ట్ లేదు. దయచేసి మీ ప్రశ్నను క్రింద టైప్ చేయండి.',
+      unsupportedOutput:
+        'ఈ బ్రౌజర్‌లో వాయిస్ ప్లేబ్యాక్ సపోర్ట్ లేదు.',
+      noTeluguVoiceNote:
+        'ఈ పరికరంలో ప్రత్యేక తెలుగు (te-IN) వాయిస్ అందుబాటులో లేదు; బ్రౌజర్ డిఫాల్ట్ వాయిస్ వాడబడుతుంది.',
+      playbackError: 'ఈ పరికరంలో వాయిస్ సమాధానం ప్లే చేయలేకపోయాము.',
+      errors: {
+        unsupported: 'ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు సపోర్ట్ లేదు.',
+        permission_denied:
+          'మైక్రోఫోన్ అనుమతి నిరాకరించబడింది. బ్రౌజర్ సెట్టింగ్స్‌లో అనుమతి ఇవ్వండి లేదా టైప్ చేయండి.',
+        no_speech: 'ఎటువంటి మాటలు వినిపించలేదు. మైక్రోఫోన్‌కు దగ్గరగా మళ్లీ మాట్లాడండి.',
+        no_microphone: 'ఈ పరికరంలో మైక్రోఫోన్ కనుగొనబడలేదు. దయచేసి టైప్ చేయండి.',
+        network: 'వాయిస్ గుర్తింపులో నెట్‌వర్క్ సమస్య ఏర్పడింది. మళ్లీ ప్రయత్నించండి లేదా టైప్ చేయండి.',
+        unknown: 'వాయిస్ ఇన్‌పుట్ తీసుకోలేకపోయాము. మళ్లీ ప్రయత్నించండి లేదా టైప్ చేయండి.',
+      },
+    },
   },
 };

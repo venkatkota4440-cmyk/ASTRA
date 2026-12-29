@@ -6,9 +6,16 @@ interface AppImageProps {
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  loading?: 'eager' | 'lazy';
 }
 
-export function AppImage({ src, alt, className = '', fallbackTitle }: AppImageProps) {
+export function AppImage({
+  src,
+  alt,
+  className = '',
+  fallbackTitle,
+  loading = 'lazy',
+}: AppImageProps) {
   const [failed, setFailed] = useState(false);
 
   if (failed) {
@@ -35,7 +42,8 @@ export function AppImage({ src, alt, className = '', fallbackTitle }: AppImagePr
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
-      loading="eager"
+      loading={loading}
+      decoding="async"
     />
   );
 }

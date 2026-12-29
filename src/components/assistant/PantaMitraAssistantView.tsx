@@ -7,8 +7,15 @@ import {
   ImagePlus,
   Loader2,
   MessageSquarePlus,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
   Send,
+  Square,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { Language } from '../../types';
@@ -19,6 +26,7 @@ import {
   AssistantToolName,
 } from '../../types/assistant';
 import { ASSISTANT_STRINGS } from '../../i18n/assistantTranslations';
+import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
 
 interface PantaMitraAssistantViewProps {
   session: Session;
@@ -62,14 +70,40 @@ export function PantaMitraAssistantView({
 
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [autoReadReplies, setAutoReadReplies] = useState(false);
+  const [lastVoiceCaptured, setLastVoiceCaptured] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
+
+  const voice = useVoiceAssistant({
+    language: chatLang,
+    onFinalTranscript: (recognizedText) => {
+      setDraft((prev) => (prev.trim() ? `${prev.trim()} ${recognizedText}` : recognizedText));
+      setLastVoiceCaptured(true);
+      window.setTimeout(() => draftInputRef.current?.focus(), 40);
+    },
+  });
+
+  useEffect(() => {
+    return () => {
+      chatAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, sending]);
+
+  useEffect(() => {
+    const el = draftInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [draft]);
 
   const loadConversations = useCallback(async () => {
     setLoadingConversations(true);
@@ -223,12 +257,27 @@ export function PantaMitraAssistantView({
 
     setMessages((prev) => [...prev, optimisticUser]);
     setDraft('');
+    setLastVoiceCaptured(false);
     setAttachedImage(null);
     setAttachError(null);
+    if (voice.isListening) {
+      voice.cancelListening();
+    }
+
+    const priorHistory =
+      !activeConvId || schemaMissing
+        ? messages.slice(-14).map((m) => ({ role: m.role, content: m.content }))
+        : undefined;
+
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 35_000);
 
     try {
       const res = await fetch('/api/v1/assistant/chat', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
@@ -239,6 +288,7 @@ export function PantaMitraAssistantView({
           language: chatLang,
           imageBase64: imageSnapshot?.base64 ?? null,
           mimeType: imageSnapshot?.mimeType ?? null,
+          history: priorHistory,
         }),
       });
 
@@ -282,11 +332,19 @@ export function PantaMitraAssistantView({
         },
         data.assistantMessage!,
       ]);
+
+      if (autoReadReplies && voice.synthesisSupported && data.assistantMessage?.content) {
+        voice.speak(data.assistantMessage.id, data.assistantMessage.content, chatLang);
+      }
     } catch {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
       setDraft(text);
       setError(s.errorGeneric);
     } finally {
+      window.clearTimeout(timeoutId);
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+      }
       inFlightRef.current = false;
       setSending(false);
     }
@@ -380,6 +438,33 @@ export function PantaMitraAssistantView({
               </button>
             ))}
           </div>
+
+          {voice.synthesisSupported && (
+            <button
+              type="button"
+              onClick={() => {
+                setAutoReadReplies((prev) => {
+                  const next = !prev;
+                  if (!next && voice.isSpeaking) voice.stopSpeech();
+                  return next;
+                });
+              }}
+              aria-pressed={autoReadReplies}
+              title={s.voice.autoReadToggle}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                autoReadReplies
+                  ? 'bg-[#EFF4F0] border-[#234B36] text-[#234B36]'
+                  : 'bg-[#FFFFFF] border-[#E8EAE3] text-[#565E55] hover:border-[#C7CEC0]'
+              }`}
+            >
+              {autoReadReplies ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">{s.voice.autoReadToggle}</span>
+            </button>
+          )}
 
           {messages.length > 0 && !confirmClear && (
             <button
@@ -567,7 +652,7 @@ export function PantaMitraAssistantView({
                       )}
                       <p>{msg.content}</p>
                     </div>
-                    <div className="mt-1 px-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#565E55] tabular-nums">
+                    <div className="mt-1 px-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#565E55] tabular-nums">
                       <span>{isUser ? s.userLabel : s.assistantLabel}</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatTime(msg.created_at)}</span>
@@ -578,6 +663,58 @@ export function PantaMitraAssistantView({
                             {s.toolsPrefix}: {toolText}
                           </span>
                         </>
+                      )}
+
+                      {!isUser && voice.synthesisSupported && (
+                        <span className="inline-flex items-center gap-1.5 ml-1">
+                          {voice.speakingMessageId === msg.id ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 text-[#234B36] font-medium">
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-1.5 h-1.5 rounded-full bg-[#234B36] ${
+                                    voice.isPaused ? '' : 'animate-pulse'
+                                  }`}
+                                />
+                                {voice.isPaused ? s.voice.paused : s.voice.speaking}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  voice.isPaused ? voice.resumeSpeech() : voice.pauseSpeech()
+                                }
+                                aria-label={voice.isPaused ? s.voice.resume : s.voice.pause}
+                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#DCE2D7] bg-[#FFFFFF] text-[#234B36] hover:bg-[#EFF4F0] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {voice.isPaused ? (
+                                  <Play className="w-3 h-3" />
+                                ) : (
+                                  <Pause className="w-3 h-3" />
+                                )}
+                                <span>{voice.isPaused ? s.voice.resume : s.voice.pause}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={voice.stopSpeech}
+                                aria-label={s.voice.stop}
+                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E8EAE3] bg-[#FFFFFF] text-[#565E55] hover:text-[#8A2C2C] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Square className="w-2.5 h-2.5 fill-current" />
+                                <span>{s.voice.stop}</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => voice.speak(msg.id, msg.content, msg.language || chatLang)}
+                              aria-label={s.voice.listen}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E8EAE3] bg-[#FFFFFF] text-[#234B36] hover:bg-[#EFF4F0] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Volume2 className="w-3 h-3" />
+                              <span>{s.voice.listen}</span>
+                            </button>
+                          )}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -602,13 +739,111 @@ export function PantaMitraAssistantView({
             <div ref={bottomRef} />
           </div>
 
-          {/* Errors */}
-          {(error || attachError) && (
+          {/* Voice Notices & Errors */}
+          {(error || attachError || voice.recognitionError || voice.synthesisError) && (
             <div
               role="alert"
-              className="mx-4 sm:mx-6 mb-2 px-3.5 py-2 rounded-lg bg-[#FDF2F2] border border-[#E8C5C5] text-xs text-[#8A2C2C]"
+              className="mx-4 sm:mx-6 mb-2 px-3.5 py-2 rounded-lg bg-[#FDF2F2] border border-[#E8C5C5] text-xs text-[#8A2C2C] flex items-center justify-between gap-2"
             >
-              {error || attachError}
+              <span>
+                {error ||
+                  attachError ||
+                  (voice.recognitionError ? s.voice.errors[voice.recognitionError] : '') ||
+                  (voice.synthesisError ? s.voice.playbackError : '')}
+              </span>
+              {(voice.recognitionError || voice.synthesisError) && !error && !attachError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    voice.clearRecognitionError();
+                    voice.clearSynthesisError();
+                  }}
+                  aria-label={s.cancel}
+                  className="p-1 hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {voice.usedFallbackVoice && (
+            <div
+              role="status"
+              className="mx-4 sm:mx-6 mb-2 px-3.5 py-2 rounded-lg bg-[#FDF9F0] border border-[#E5CFA0] text-[11px] text-[#7D5A1C] flex items-center justify-between gap-2"
+            >
+              <span>{s.voice.noTeluguVoiceNote}</span>
+              <button
+                type="button"
+                onClick={voice.clearFallbackVoiceNote}
+                aria-label={s.cancel}
+                className="p-0.5 hover:opacity-75 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Live Listening / Recording & Transcribed Text Preview */}
+          {voice.isListening && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-4 sm:mx-6 mb-2 p-3.5 bg-[#EFF4F0] border border-[#234B36]/40 rounded-xl space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#234B36]">
+                  <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#8A2C2C] opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#8A2C2C]" />
+                  </span>
+                  <span>
+                    {s.voice.recordingBadge} · {s.voice.listeningLabel} ({voice.locale})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={voice.stopListening}
+                    className="min-h-[32px] px-3 py-1 bg-[#234B36] text-white text-xs font-medium rounded-lg hover:bg-[#1B3B2A] cursor-pointer"
+                  >
+                    {s.voice.stopMic}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={voice.cancelListening}
+                    className="min-h-[32px] px-3 py-1 bg-[#FFFFFF] border border-[#DCE2D7] text-[#202820] text-xs font-medium rounded-lg hover:bg-[#F8F8F4] cursor-pointer"
+                  >
+                    {s.voice.cancelMic}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[11px] font-medium text-[#234B36]">
+                  {s.voice.previewHeading}
+                </p>
+                <div className="bg-[#FFFFFF] border border-[#DCE2D7] rounded-lg px-3 py-2 text-xs sm:text-sm text-[#202820] min-h-[40px]">
+                  {voice.interimTranscript || (
+                    <span className="text-[#565E55]">{s.voice.previewEmpty}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {lastVoiceCaptured && !voice.isListening && draft.trim().length > 0 && (
+            <div className="mx-4 sm:mx-6 mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#234B36]">
+              <span>{s.voice.editHint}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft('');
+                  setLastVoiceCaptured(false);
+                }}
+                className="underline underline-offset-2 cursor-pointer shrink-0"
+              >
+                {s.voice.cancelMic}
+              </button>
             </div>
           )}
 
@@ -635,52 +870,107 @@ export function PantaMitraAssistantView({
           )}
 
           {/* Composer */}
-          <form
-            onSubmit={handleSubmit}
-            className="p-3 sm:p-4 border-t border-[#E8EAE3] bg-[#FFFFFF] flex items-end gap-2"
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={sending}
-              aria-label={s.attachImage}
-              title={s.attachImage}
-              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E8EAE3] bg-[#F8F8F4] hover:bg-[#EFF4F0] text-[#234B36] flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+          <div className="border-t border-[#E8EAE3] bg-[#FFFFFF]">
+            <form
+              onSubmit={handleSubmit}
+              className="p-3 sm:p-4 flex items-end gap-2"
             >
-              <ImagePlus className="w-5 h-5" />
-            </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={sending}
+                aria-label={s.attachImage}
+                title={s.attachImage}
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E8EAE3] bg-[#F8F8F4] hover:bg-[#EFF4F0] text-[#234B36] flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <ImagePlus className="w-5 h-5" />
+              </button>
 
-            <textarea
-              rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={handleKeyDown}
-              maxLength={2000}
-              placeholder={s.composerPlaceholder}
-              className="flex-1 min-w-0 min-h-[44px] max-h-32 px-3.5 py-2.5 bg-[#F8F8F4] border border-[#E8EAE3] rounded-xl text-sm text-[#202820] resize-none focus:outline-none focus:ring-2 focus:ring-[#234B36]/25 focus:border-[#234B36]"
-            />
+              <button
+                type="button"
+                onClick={() =>
+                  voice.isListening ? voice.stopListening() : voice.startListening()
+                }
+                disabled={sending || !voice.recognitionSupported}
+                aria-pressed={voice.isListening}
+                aria-label={
+                  !voice.recognitionSupported
+                    ? s.voice.unsupportedInput
+                    : voice.isListening
+                    ? s.voice.stopMic
+                    : `${s.voice.startMic} (${voice.locale})`
+                }
+                title={
+                  !voice.recognitionSupported
+                    ? s.voice.unsupportedInput
+                    : voice.isListening
+                    ? s.voice.stopMic
+                    : `${s.voice.startMic} (${voice.locale})`
+                }
+                className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                  !voice.recognitionSupported
+                    ? 'border-[#E8EAE3] bg-[#F8F8F4] text-[#9AA096] cursor-not-allowed'
+                    : voice.isListening
+                    ? 'border-[#8A2C2C] bg-[#FDF2F2] text-[#8A2C2C] ring-2 ring-[#8A2C2C]/25 cursor-pointer'
+                    : 'border-[#E8EAE3] bg-[#F8F8F4] hover:bg-[#EFF4F0] text-[#234B36] cursor-pointer disabled:opacity-50'
+                }`}
+              >
+                {!voice.recognitionSupported ? (
+                  <MicOff className="w-5 h-5" />
+                ) : (
+                  <Mic className="w-5 h-5" />
+                )}
+              </button>
 
-            <button
-              type="submit"
-              disabled={sending || !draft.trim()}
-              aria-label={s.send}
-              className="min-h-[44px] px-4 bg-[#234B36] text-white text-sm font-medium rounded-xl hover:bg-[#1B3B2A] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              {sending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Send className="w-4 h-4" />
-              )}
-              <span className="hidden sm:inline">{s.send}</span>
-            </button>
-          </form>
+              <textarea
+                ref={draftInputRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  if (lastVoiceCaptured && !e.target.value.trim()) {
+                    setLastVoiceCaptured(false);
+                  }
+                }}
+                onKeyDown={handleKeyDown}
+                maxLength={2000}
+                placeholder={s.composerPlaceholder}
+                className="flex-1 min-w-0 min-h-[44px] max-h-32 px-3.5 py-2.5 bg-[#F8F8F4] border border-[#E8EAE3] rounded-xl text-sm text-[#202820] resize-none focus:outline-none focus:ring-2 focus:ring-[#234B36]/25 focus:border-[#234B36]"
+              />
+
+              <button
+                type="submit"
+                disabled={sending || !draft.trim()}
+                aria-label={s.send}
+                className="min-h-[44px] px-4 bg-[#234B36] text-white text-sm font-medium rounded-xl hover:bg-[#1B3B2A] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {sending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">{s.send}</span>
+              </button>
+            </form>
+
+            {!voice.recognitionSupported && (
+              <p className="px-4 pb-2.5 text-[11px] text-[#565E55]">
+                {s.voice.unsupportedInput}
+              </p>
+            )}
+            {voice.recognitionSupported && !voice.synthesisSupported && (
+              <p className="px-4 pb-2.5 text-[11px] text-[#565E55]">
+                {s.voice.unsupportedOutput}
+              </p>
+            )}
+          </div>
         </section>
       </div>
     </motion.div>
