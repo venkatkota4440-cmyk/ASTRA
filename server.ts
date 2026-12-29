@@ -3851,7 +3851,11 @@ export function createHotContext() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start PantaMitra AI server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start PantaMitra AI server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;
