@@ -72,7 +72,7 @@ NODE_ENV=production npx tsx server.ts
 
 ### Vercel
 
-Keep `api/[...path].ts` in the deployment so Vercel builds the Express API as a serverless function alongside the Vite `dist/` output. The function exports the Express app without starting a separate listener; without it, the frontend can load while `/api/*` endpoints return 404. Add the required server environment variables in the Vercel project settings and redeploy after running the Supabase schema.
+Keep `api/index.ts` and `vercel.json` in the deployment so Vercel builds the Express API as a serverless function alongside the Vite `dist/` output and rewrites `/api/*` requests to it. The function exports the Express app without starting a separate listener; without the function and rewrite, the frontend can load while API endpoints return 404. Add the required server environment variables in the Vercel project settings and redeploy after running the Supabase schema.
 
 ---
 
