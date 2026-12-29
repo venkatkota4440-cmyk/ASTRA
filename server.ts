@@ -4,7 +4,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -3769,6 +3768,7 @@ app.get('/api/v1/db/schema-status', assistantReadLimiter, async (req: Request, r
 // Mount Vite in dev or serve built SPA in production
 async function startServer() {
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const enableLocalHmr = process.env.ENABLE_LOCAL_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
 
     // Vite 8.4.6 still emits /@vite/client with a hardcoded port 24678 WebSocket even when
